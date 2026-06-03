@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MailSentry — Analysis History</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+    <header class="header">
+        <div class="header-left">
+            <div class="logo">
+                <svg width="28" height="28" viewBox="0 0 28 28" fill="none">
+                    <rect width="28" height="28" rx="6" fill="#ef4444"/>
+                    <path d="M6 10L14 15L22 10" stroke="white" stroke-width="1.5" stroke-linecap="round"/>
+                    <rect x="5" y="8" width="18" height="13" rx="2" stroke="white" stroke-width="1.5" fill="none"/>
+                    <circle cx="21" cy="8" r="4" fill="#fbbf24" stroke="#ef4444" stroke-width="1"/>
+                    <path d="M21 6V9" stroke="#ef4444" stroke-width="1.5" stroke-linecap="round"/>
+                    <circle cx="21" cy="10.5" r="0.5" fill="#ef4444"/>
+                </svg>
+                <h1>MailSentry</h1>
+            </div>
+            <span class="tagline">Analysis History</span>
+        </div>
+        <nav class="header-nav">
+            <a href="/" class="nav-link">Analyze</a>
+            <a href="/history" class="nav-link active">History</a>
+            <a href="https://github.com/stephennotw/mailsentry" target="_blank" class="nav-link">GitHub</a>
+        </nav>
+    </header>
+
+    <main class="main">
+        <div id="historyList" class="history-list">
+            <p class="empty-msg">Loading history...</p>
+        </div>
+    </main>
+
+    <footer class="footer">
+        <p>MailSentry — No AI required. Deterministic email forensics.</p>
+    </footer>
+
+    <script src="/static/js/history.js"></script>
+</body>
+</html>
