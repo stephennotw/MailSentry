@@ -1,7 +1,11 @@
 """Domain intelligence — WHOIS, DNS records, age check."""
 
+import socket
 from datetime import datetime, timezone
 from ..models import DomainIntel
+
+WHOIS_SOCKET_TIMEOUT_SECONDS = 8
+DNS_LIFETIME_SECONDS = 5
 
 
 class DomainIntelligence:
@@ -13,7 +17,12 @@ class DomainIntelligence:
         # WHOIS lookup
         try:
             import whois
-            w = whois.whois(domain)
+            previous_timeout = socket.getdefaulttimeout()
+            socket.setdefaulttimeout(WHOIS_SOCKET_TIMEOUT_SECONDS)
+            try:
+                w = whois.whois(domain)
+            finally:
+                socket.setdefaulttimeout(previous_timeout)
             intel.registrar = str(w.registrar or "")
             creation = w.creation_date
             if isinstance(creation, list):
@@ -39,14 +48,14 @@ class DomainIntelligence:
 
             # MX records
             try:
-                mx_answers = dns.resolver.resolve(domain, "MX")
+                mx_answers = dns.resolver.resolve(domain, "MX", lifetime=DNS_LIFETIME_SECONDS)
                 intel.mx_records = [str(r.exchange).rstrip(".") for r in mx_answers]
             except Exception:
                 pass
 
             # SPF record
             try:
-                txt_answers = dns.resolver.resolve(domain, "TXT")
+                txt_answers = dns.resolver.resolve(domain, "TXT", lifetime=DNS_LIFETIME_SECONDS)
                 for rdata in txt_answers:
                     txt = rdata.to_text().strip('"')
                     if txt.startswith("v=spf1"):
@@ -57,7 +66,7 @@ class DomainIntelligence:
 
             # DMARC record
             try:
-                dmarc_answers = dns.resolver.resolve(f"_dmarc.{domain}", "TXT")
+                dmarc_answers = dns.resolver.resolve(f"_dmarc.{domain}", "TXT", lifetime=DNS_LIFETIME_SECONDS)
                 for rdata in dmarc_answers:
                     txt = rdata.to_text().strip('"')
                     if "v=DMARC1" in txt:

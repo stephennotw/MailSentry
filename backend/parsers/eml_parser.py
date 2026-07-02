@@ -3,6 +3,7 @@
 import email
 import email.policy
 import hashlib
+import os
 import re
 from email import message_from_bytes, message_from_string
 from typing import Optional
@@ -36,8 +37,8 @@ class EmlParser:
         return_path = str(msg.get("Return-Path", ""))
 
         body_text, body_html = self._extract_body(msg)
-        attachments = self._extract_attachments(msg)
-        urls = self._extract_urls(body_text, body_html)
+        attachments, raw_payloads, html_attachment_texts = self._extract_attachments(msg)
+        urls = self._extract_urls(body_text, body_html, extra_texts=html_attachment_texts)
 
         return {
             "headers": headers,
@@ -51,6 +52,7 @@ class EmlParser:
             "body_text": body_text,
             "body_html": body_html,
             "attachments": attachments,
+            "raw_payloads": raw_payloads,
             "urls": urls,
         }
 
@@ -68,7 +70,8 @@ class EmlParser:
             for part in msg.walk():
                 ct = part.get_content_type()
                 disp = str(part.get("Content-Disposition", ""))
-                if "attachment" in disp:
+                filename = part.get_filename()
+                if "attachment" in disp or ("inline" in disp and filename):
                     continue
                 try:
                     payload = part.get_content()
@@ -95,18 +98,24 @@ class EmlParser:
 
         return body_text, body_html
 
-    def _extract_attachments(self, msg: email.message.Message) -> list[AttachmentInfo]:
+    def _extract_attachments(self, msg: email.message.Message) -> tuple[list[AttachmentInfo], dict, list[str]]:
         attachments = []
+        raw_payloads = {}
+        html_texts = []
         seen_hashes = set()
 
         for part in msg.walk():
-            disp = str(part.get("Content-Disposition", ""))
-            if "attachment" not in disp and part.get_content_maintype() == "multipart":
-                continue
-            if "attachment" not in disp:
+            if part.get_content_maintype() == "multipart":
                 continue
 
-            filename = part.get_filename() or "unknown"
+            disp = str(part.get("Content-Disposition", ""))
+            filename = part.get_filename()
+            is_attachment = "attachment" in disp
+            is_inline_named = "inline" in disp and filename
+            if not is_attachment and not is_inline_named:
+                continue
+
+            filename = filename or "unknown"
             try:
                 payload = part.get_payload(decode=True)
                 if payload is None:
@@ -120,6 +129,14 @@ class EmlParser:
 
             is_dup = sha256 in seen_hashes
             seen_hashes.add(sha256)
+            raw_payloads[sha256] = payload
+
+            ext = os.path.splitext(filename)[1].lower()
+            if ext in (".html", ".htm") or part.get_content_type() == "text/html":
+                try:
+                    html_texts.append(payload.decode("utf-8", errors="replace"))
+                except Exception:
+                    pass
 
             attachments.append(AttachmentInfo(
                 filename=filename,
@@ -131,10 +148,12 @@ class EmlParser:
                 is_duplicate=is_dup,
             ))
 
-        return attachments
+        return attachments, raw_payloads, html_texts
 
-    def _extract_urls(self, body_text: str, body_html: str) -> list[ExtractedURL]:
+    def _extract_urls(self, body_text: str, body_html: str, extra_texts: list[str] = None) -> list[ExtractedURL]:
         combined = (body_text or "") + " " + (body_html or "")
+        if extra_texts:
+            combined += " " + " ".join(extra_texts)
         raw_urls = self.URL_PATTERN.findall(combined)
         seen = set()
         urls = []

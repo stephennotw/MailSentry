@@ -1,5 +1,6 @@
 """MailSentry — FastAPI application."""
 
+import asyncio
 import os
 import uuid
 import dataclasses
@@ -16,6 +17,10 @@ from .enrichment import DomainIntelligence, IpLookup
 from .export import ReportGenerator, IocExporter
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024  # 25 MB per .eml file
+MAX_BULK_FILES = 50
+DOMAIN_INTEL_TIMEOUT_SECONDS = 8
 
 app = FastAPI(title="MailSentry", version="1.0.0")
 app.mount("/static", StaticFiles(directory=os.path.join(BASE_DIR, "frontend", "static")), name="static")
@@ -54,6 +59,34 @@ def _to_dict(obj):
     return obj
 
 
+async def _read_limited(file: UploadFile, max_bytes: int) -> bytes:
+    """Read an upload in chunks, aborting once it exceeds max_bytes."""
+    chunks = []
+    total = 0
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(413, f"File exceeds maximum size of {max_bytes // (1024 * 1024)} MB")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+async def _lookup_domain_intel(domain: str):
+    """Run the blocking WHOIS/DNS lookup off the event loop, bounded by a timeout."""
+    if not domain:
+        return None
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(domain_intel.lookup, domain),
+            timeout=DOMAIN_INTEL_TIMEOUT_SECONDS,
+        )
+    except Exception:
+        return None
+
+
 # ── Page routes ────────────────────────────────────────────────
 
 @app.get("/", response_class=HTMLResponse)
@@ -73,7 +106,7 @@ async def analyze_email(file: UploadFile = File(...)):
     if not file.filename.lower().endswith(".eml"):
         raise HTTPException(400, "Only .eml files are supported")
 
-    raw_bytes = await file.read()
+    raw_bytes = await _read_limited(file, MAX_FILE_SIZE_BYTES)
     if len(raw_bytes) == 0:
         raise HTTPException(400, "Empty file")
 
@@ -100,7 +133,7 @@ async def analyze_email(file: UploadFile = File(...)):
 
     # Attachment scanning
     attachments = parsed["attachments"]
-    attachments = attachment_scanner.scan(attachments)
+    attachments = attachment_scanner.scan(attachments, parsed.get("raw_payloads"))
 
     # Urgency detection
     body_text = (parsed.get("body_text", "") or "") + " " + (parsed.get("subject", "") or "")
@@ -111,12 +144,7 @@ async def analyze_email(file: UploadFile = File(...)):
     sender_domain = ""
     if "@" in from_addr:
         sender_domain = from_addr.split("@")[-1].strip(">").strip()
-    domain_intel_result = None
-    if sender_domain:
-        try:
-            domain_intel_result = domain_intel.lookup(sender_domain)
-        except Exception:
-            pass
+    domain_intel_result = await _lookup_domain_intel(sender_domain)
 
     # IP lookup links
     vt_links = ip_lookup.generate_links(public_ips)
@@ -163,24 +191,35 @@ async def analyze_email(file: UploadFile = File(...)):
 
 @app.post("/api/analyze/bulk")
 async def analyze_bulk(files: list[UploadFile] = File(...)):
+    if len(files) > MAX_BULK_FILES:
+        raise HTTPException(400, f"Too many files: max {MAX_BULK_FILES} per bulk request")
+
     results = []
     for file in files:
         if not file.filename.lower().endswith(".eml"):
             results.append({"filename": file.filename, "success": False, "error": "Not an .eml file"})
             continue
         try:
-            raw_bytes = await file.read()
+            raw_bytes = await _read_limited(file, MAX_FILE_SIZE_BYTES)
             parsed = eml_parser.parse(raw_bytes)
             headers = parsed["headers"]
             auth_result = auth_checker.check(headers)
             spoof_indicators = spoof_detector.detect(parsed)
             urls = url_analyzer.analyze(parsed["urls"])
-            attachments = attachment_scanner.scan(parsed["attachments"])
+            attachments = attachment_scanner.scan(parsed["attachments"], parsed.get("raw_payloads"))
             body_text = (parsed.get("body_text", "") or "") + " " + (parsed.get("subject", "") or "")
             urgency_result = urgency_detector.detect(body_text)
+
+            from_addr = parsed.get("from", "")
+            sender_domain = ""
+            if "@" in from_addr:
+                sender_domain = from_addr.split("@")[-1].strip(">").strip()
+            domain_intel_result = await _lookup_domain_intel(sender_domain)
+
             threat_score = threat_scorer.score(
                 auth=auth_result, spoof_indicators=spoof_indicators,
-                urls=urls, attachments=attachments, urgency_result=urgency_result,
+                urls=urls, attachments=attachments, domain_intel=domain_intel_result,
+                urgency_result=urgency_result,
             )
             results.append({
                 "filename": file.filename,
@@ -192,6 +231,8 @@ async def analyze_bulk(files: list[UploadFile] = File(...)):
                 "suspicious_urls": sum(1 for u in urls if u.suspicious),
                 "attachment_count": len(attachments),
             })
+        except HTTPException as e:
+            results.append({"filename": file.filename, "success": False, "error": e.detail})
         except Exception as e:
             results.append({"filename": file.filename, "success": False, "error": str(e)})
 

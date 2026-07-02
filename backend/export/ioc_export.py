@@ -6,6 +6,9 @@ import io
 from datetime import datetime, timezone
 
 
+FORMULA_TRIGGER_CHARS = ("=", "+", "-", "@", "\t", "\r")
+
+
 class IocExporter:
     """Export IOCs from analysis results."""
 
@@ -19,8 +22,21 @@ class IocExporter:
         writer = csv.DictWriter(output, fieldnames=["type", "value", "context", "suspicious"])
         writer.writeheader()
         for ioc in iocs:
-            writer.writerow(ioc)
+            writer.writerow({
+                "type": self._csv_safe(ioc.get("type", "")),
+                "value": self._csv_safe(ioc.get("value", "")),
+                "context": self._csv_safe(ioc.get("context", "")),
+                "suspicious": ioc.get("suspicious", ""),
+            })
         return output.getvalue()
+
+    @staticmethod
+    def _csv_safe(value) -> str:
+        """Neutralize CSV/formula injection for values that may come from attacker-controlled email content."""
+        s = str(value)
+        if s and s[0] in FORMULA_TRIGGER_CHARS:
+            return "'" + s
+        return s
 
     def to_stix(self, result: dict) -> str:
         iocs = self._collect_iocs(result)
