@@ -18,6 +18,10 @@ ARCHIVE_EXTENSIONS = {
     ".zip", ".rar", ".7z", ".tar", ".gz", ".iso", ".img",
 }
 
+HTML_EXTENSIONS = {
+    ".html", ".htm", ".mht", ".mhtml", ".hta",
+}
+
 
 class AttachmentScanner:
     """Scan attachments using YARA rules and heuristic analysis."""
@@ -52,6 +56,9 @@ class AttachmentScanner:
 
             if ext in ARCHIVE_EXTENSIONS:
                 att.yara_matches.append(f"HEURISTIC:archive_format:{ext}")
+
+            if ext in HTML_EXTENSIONS or att.content_type in ("text/html", "application/xhtml+xml"):
+                att.yara_matches.append("HEURISTIC:html_attachment_possible_phishing_page")
 
             if att.filename.count(".") > 1:
                 att.yara_matches.append("HEURISTIC:double_extension")
